@@ -24,5 +24,4 @@ First stable release.
   ProMicro, YomaMesh, AlbaMesh, SenseCAP Solar P1. YomaMesh and AlbaMesh
   report their own Board-ID; E22P boards drive the amplifier with 5 dBm.
 - Known issues: on YomaMesh a restart sometimes turns into a Cold Boot and
-  the update then does not start; on ProMicro the radio update does not work
-  yet (use USB).
+  the update then does not start.
