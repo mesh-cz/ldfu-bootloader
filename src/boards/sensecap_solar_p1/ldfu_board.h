@@ -1,0 +1,10 @@
+// LDFU radio wiring: Seeed SenseCAP Solar P1 (pins as in the MeshCore variant, D1..D10 mapped to GPIO).
+#define LDFU_BOARD_ID         8
+#define SX1262_CS_PIN         _PINNUM(0, 4)    // D4
+#define SX1262_RESET_PIN      _PINNUM(0, 28)   // D2
+#define SX1262_BUSY_PIN       _PINNUM(0, 29)   // D3
+#define SX1262_DIO1_PIN       _PINNUM(0, 3)    // D1
+#define SX1262_SCK_PIN        _PINNUM(1, 13)   // D8
+#define SX1262_MISO_PIN       _PINNUM(1, 14)   // D9
+#define SX1262_MOSI_PIN       _PINNUM(1, 15)   // D10
+#define SX1262_RXEN_PIN       _PINNUM(0, 5)    // D5, RF switch RX enable
