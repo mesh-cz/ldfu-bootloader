@@ -2,6 +2,25 @@
 
 Versions of the LDFU bootloader (`LDFU_VERSION`, tags `ldfu-v<version>`).
 
+## 1.1.0 (2026-12-20)
+
+**Needs LDFU updater 1.1.0 or newer. Update the updater first, then the
+bootloaders:** updater 1.0.x does not list repeaters with bootloader 1.1.0.
+
+- LDFU protocol version 2: the beacon and the ACK carry an 8-byte nonce from
+  the hardware random number generator. START no longer carries the token: it
+  proves it with HMAC-SHA256 over the nonce, so the token never goes on the
+  air, and a START cannot be replayed. START carries the SHA-256 of the image.
+- FINISH checks the SHA-256 of the stored image instead of the CRC32 before
+  the image is started.
+- A version 1 START (token in clear) gets BAD_PARAM.
+- Bootloader update over the radio from 1.0.1 (updater 1.1.0 with the
+  `_radio.zip`); the firmware and its settings stay.
+- Radio DFU simulator (`test/sim`): the real bootloader transport against the
+  real updater code on a simulated radio, with lost packets and an attacker
+  on the air.
+- Same 8 boards as 1.0.1.
+
 ## 1.0.1 (2026-12-18)
 
 First stable release.

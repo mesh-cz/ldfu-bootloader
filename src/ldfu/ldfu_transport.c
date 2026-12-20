@@ -2,10 +2,11 @@
  * LDFU - radio DFU transport for the SDK11 DFU core.
  * MIT License, see LICENSE.
  *
- * Repeater side of the LDFU protocol, version 1 (repository LDFU, docs/PROTOCOL.md):
- * beacons, START with session token, windowed DATA with a cumulative
+ * Repeater side of the LDFU protocol, version 2 (repository LDFU, docs/PROTOCOL.md):
+ * beacons with a nonce, START proven with HMAC-SHA256(token, nonce, ...) and
+ * carrying the SHA-256 of the image (1.1.0+), windowed DATA with a cumulative
  * acknowledgement (base + bitmap of buffered chunks), erase reported as
- * BUSY_ERASE, CRC32 of the whole image before activation, resume of a
+ * BUSY_ERASE, SHA-256 of the whole image before activation, resume of a
  * suspended session within one bootloader run, token record in flash,
  * `start ldfu ota` request in flash (1.0.0rc.9+).
  * START mode 0x02 updates the bootloader itself: the image is staged below the
@@ -19,6 +20,7 @@
 #include "ldfu_params.h"
 #include "ldfu_radio.h"
 #include "ldfu_radio_port.h"
+#include "ldfu_sha256.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -61,8 +63,9 @@ enum
   S_FAILED,      // DFU core error: answer s_fail_status until ABORT, START or timeout
 };
 
-#define BEACON_LEN  23u
-#define ACK_LEN     16u
+#define BEACON_LEN  31u    // v2: the nonce at 23
+#define ACK_LEN     24u    // v2: the nonce at 16
+#define START_FIXED 44u    // START v2 up to the init packet
 #define RECORD      ((ldfu_record_t const *)(BOOTLOADER_SETTINGS_ADDRESS + LDFU_RECORD_OFFSET))
 #define SETTINGS    ((bootloader_settings_t const *) BOOTLOADER_SETTINGS_ADDRESS)
 
@@ -98,7 +101,9 @@ static bool     s_app_valid;
 static uint8_t  s_state;
 static uint8_t  s_fail_status;
 static uint8_t  s_session_id;
-static uint8_t  s_session_token[LDFU_TOKEN_LEN];
+static uint8_t  s_nonce[LDFU_NONCE_LEN];        // beaconed; a START must be proven with it
+static uint8_t  s_start_nonce[LDFU_NONCE_LEN];  // the nonce that opened the current session
+static uint8_t  s_sha[LDFU_SHA256_LEN];          // SHA-256 of the image (START)
 static uint8_t  s_mode;      // DFU_UPDATE_APP or DFU_UPDATE_BL
 static uint32_t s_size;
 static uint32_t s_crc;
@@ -163,6 +168,13 @@ static void wr32(uint8_t *p, uint32_t v)
 static void wr16(uint8_t *p, uint32_t v)
 {
   p[0] = (uint8_t) v; p[1] = (uint8_t)(v >> 8);
+}
+
+// A fresh nonce from the hardware RNG: a START recorded from the air is
+// never valid again, also not after a reset.
+static void new_nonce(void)
+{
+  ldfu_port_random(s_nonce, LDFU_NONCE_LEN);
 }
 
 static uint32_t rnd(void)
@@ -239,7 +251,7 @@ static void settings_page_compact(void)
 static void record_store(void)
 {
   ldfu_record_t rec = { .magic = LDFU_RECORD_MAGIC, .freq_hz = s_freq_hz, .image_crc = s_crc };
-  memcpy(rec.token, s_session_token, LDFU_TOKEN_LEN);
+  memcpy(rec.token, s_token, LDFU_TOKEN_LEN);
   rec.crc = crc32(&rec, offsetof(ldfu_record_t, crc));
 
   ldfu_record_t cur;
@@ -353,6 +365,7 @@ static void send_ack(uint8_t status, uint16_t seq, int8_t rssi, uint32_t hold_ms
   p[12] = (uint8_t) rssi;
   p[13] = 0;
   wr16(&p[14], seq);
+  memcpy(&p[16], s_nonce, LDFU_NONCE_LEN);   // the next START is proven with it
   ldfu_port_delay_ms(LDFU_TURNAROUND_MS);
   send_frame(LDFU_ACK, seq, p, sizeof(p));
 }
@@ -376,6 +389,7 @@ static void send_beacon(void)
     wr16(&p[18], s_base);
   }
   p[22] = (uint8_t) s_last_rssi;
+  memcpy(&p[23], s_nonce, LDFU_NONCE_LEN);
   send_frame(LDFU_BEACON, s_beacon_seq++, p, sizeof(p));
 
   uint32_t const interval = (s_ms < LDFU_BEACON_FAST_PERIOD_MS) ? LDFU_BEACON_INTERVAL_MS : LDFU_BEACON_SLOW_MS;
@@ -442,28 +456,57 @@ static bool mbr_copies_bl_here(void)
          mbr_word(MBR_PARAM_PAGE_ADDR, NRF_UICR->NRFFW[1]) == BOOTLOADER_MBR_PARAMS_PAGE_ADDRESS;
 }
 
+// START proof (protocol v2): HMAC-SHA256 with the session token as key over
+// nonce, repeater id and the START payload up to the MAC; its first 16 bytes.
+// Without a required token every proof is accepted.
+static bool mac_ok(uint8_t const *nonce, uint8_t const *pl, uint32_t signed_len)
+{
+  if (!s_token_required) return true;
+  uint8_t msg[LDFU_NONCE_LEN + 4u + START_FIXED + LDFU_INIT_MAX];
+  uint8_t h[LDFU_SHA256_LEN];
+  memcpy(msg, nonce, LDFU_NONCE_LEN);
+  wr32(&msg[LDFU_NONCE_LEN], s_target_id);
+  memcpy(&msg[LDFU_NONCE_LEN + 4u], pl, signed_len);
+  ldfu_hmac_sha256(s_token, LDFU_TOKEN_LEN, msg, LDFU_NONCE_LEN + 4u + signed_len, h);
+  uint8_t d = 0;
+  for (uint32_t i = 0; i < LDFU_MAC_LEN; i++) d |= h[i] ^ pl[signed_len + i];
+  return d == 0;
+}
+
 static uint8_t on_start(uint8_t const *pl, uint32_t len, uint32_t *hold_ms)
 {
-  if (len < 20 || pl[0] != LDFU_PROTOCOL_VERSION) return ST_BAD_PARAM;
+  if (len < START_FIXED + LDFU_MAC_LEN || pl[0] != LDFU_PROTOCOL_VERSION) return ST_BAD_PARAM;
 
   uint8_t const  flags = pl[1];
-  uint8_t const *token = &pl[2];
-  if (s_token_required && memcmp(token, s_token, LDFU_TOKEN_LEN) != 0) return ST_BAD_TOKEN;
-
-  uint8_t const  mode = pl[10];
-  uint32_t const size = rd32(&pl[11]);
-  uint32_t const crc  = rd32(&pl[15]);
-  uint8_t const  n    = pl[19];
-  if ((mode != DFU_UPDATE_APP && mode != DFU_UPDATE_BL) || size == 0 || (size & 3) || n > LDFU_INIT_MAX ||
-      len < 20u + n)
-  {
-    return ST_BAD_PARAM;
-  }
-  if (size > (mode == DFU_UPDATE_BL ? DFU_BL_IMAGE_MAX_SIZE : DFU_IMAGE_MAX_SIZE_FULL)) return ST_TOO_LARGE;
+  uint8_t const  mode  = pl[2];
+  uint32_t const size  = rd32(&pl[3]);
+  uint32_t const crc   = rd32(&pl[7]);
+  uint8_t const *sha   = &pl[11];
+  uint8_t const  n     = pl[43];
+  if (n > LDFU_INIT_MAX || len != START_FIXED + n + LDFU_MAC_LEN) return ST_BAD_PARAM;
 
   // Resume, or a repeated START whose answer was lost: keep what is stored.
-  if ((s_state == S_ACTIVE || s_state == S_SUSPENDED) && mode == s_mode && size == s_size && crc == s_crc &&
-      ((flags & 0x01) || (s_base == 0 && s_bitmap == 0)))
+  bool const keep = (s_state == S_ACTIVE || s_state == S_SUSPENDED) && mode == s_mode && size == s_size &&
+                    crc == s_crc && memcmp(sha, s_sha, LDFU_SHA256_LEN) == 0 &&
+                    ((flags & 0x01) || (s_base == 0 && s_bitmap == 0));
+
+  // Proven with the nonce of the last beacon or ACK: that nonce is used up.
+  // A repeated START (its answer was lost) still carries the nonce that opened
+  // the session; it only keeps that session.
+  if (mac_ok(s_nonce, pl, START_FIXED + n))
+  {
+    memcpy(s_start_nonce, s_nonce, LDFU_NONCE_LEN);
+    new_nonce();
+  }
+  else if (!(keep && mac_ok(s_start_nonce, pl, START_FIXED + n)))
+  {
+    return ST_BAD_TOKEN;
+  }
+
+  if ((mode != DFU_UPDATE_APP && mode != DFU_UPDATE_BL) || size == 0 || (size & 3)) return ST_BAD_PARAM;
+  if (size > (mode == DFU_UPDATE_BL ? DFU_BL_IMAGE_MAX_SIZE : DFU_IMAGE_MAX_SIZE_FULL)) return ST_TOO_LARGE;
+
+  if (keep)
   {
     s_state = S_ACTIVE;
     return ST_OK;
@@ -482,7 +525,7 @@ static uint8_t on_start(uint8_t const *pl, uint32_t len, uint32_t *hold_ms)
     // image (extended data). The DFU core copies the extended data into a
     // 10-byte buffer without a check, so bound it here (padding included).
     memset(s_init, 0, sizeof(s_init));
-    memcpy(s_init, &pl[20], n);
+    memcpy(s_init, &pl[START_FIXED], n);
     uint8_t const *ip     = (uint8_t const *) s_init;
     uint32_t const hdr    = 10u + 2u * ((uint32_t) ip[8] | ((uint32_t) ip[9] << 8));
     uint32_t const padded = (n + 3u) & ~3u;
@@ -497,7 +540,7 @@ static uint8_t on_start(uint8_t const *pl, uint32_t len, uint32_t *hold_ms)
   s_chunks     = (size + LDFU_CHUNK_LEN - 1) / LDFU_CHUNK_LEN;
   s_base       = 0;
   s_bitmap     = 0;
-  memcpy(s_session_token, token, LDFU_TOKEN_LEN);
+  memcpy(s_sha, sha, LDFU_SHA256_LEN);
   s_session_id = (uint8_t)(rnd() % 255u + 1u);
   s_state      = S_ERASING;
 
@@ -508,7 +551,6 @@ static uint8_t on_start(uint8_t const *pl, uint32_t len, uint32_t *hold_ms)
 // Runs after the BUSY_ERASE answer is on air. Blocks for the erase.
 static void do_erase(void)
 {
-  static uint8_t const no_token[LDFU_TOKEN_LEN];
   tick_pause();
   flash_nrf5x_discard();   // a page cached by an earlier session of this run
 
@@ -524,7 +566,7 @@ static void do_erase(void)
   }
   else
   {
-    if (memcmp(s_session_token, no_token, LDFU_TOKEN_LEN) != 0) record_store();   // before the app is erased
+    if (s_token_required) record_store();   // before the app is erased
     dfu_restart();
 
     dfu_start_packet_t sp = { .dfu_update_mode = DFU_UPDATE_APP, .app_image_size = s_size };
@@ -634,16 +676,35 @@ static bool bl_image_ok(void)
          contains((uint8_t const *) BL_STAGE, s_size, BOARD_TAG);
 }
 
+// SHA-256 of the stored image equals the one of START (under the MAC): DATA
+// frames are not authenticated, a forged chunk ends here.
+static bool image_sha_ok(uint8_t const *p, uint32_t len)
+{
+  ldfu_sha256_t c;
+  uint8_t h[LDFU_SHA256_LEN];
+  ldfu_sha256_init(&c);
+  while (len)
+  {
+    uint32_t const n = len < CODE_PAGE_SIZE ? len : CODE_PAGE_SIZE;
+    ldfu_sha256_update(&c, p, n);
+    p += n;
+    len -= n;
+    ldfu_wdt_feed();
+  }
+  ldfu_sha256_final(&c, h);
+  return memcmp(h, s_sha, LDFU_SHA256_LEN) == 0;
+}
+
 static uint8_t on_finish(void)
 {
   if (s_base < s_chunks) return ST_INCOMPLETE;
 
-  // CRC32 and the CRC16 check of dfu_image_validate read the whole image.
+  // SHA-256 and the CRC16 check of dfu_image_validate read the whole image.
   tick_pause();
   bool const bl = (s_mode == DFU_UPDATE_BL);
   if (bl) flash_nrf5x_flush(false);   // the last page is still in the cache
   uint8_t status = ST_OK;
-  if (crc32((void const *)(bl ? BL_STAGE : DFU_BANK_0_REGION_START), s_size) != s_crc) status = ST_BAD_CRC;
+  if (!image_sha_ok((uint8_t const *)(bl ? BL_STAGE : DFU_BANK_0_REGION_START), s_size)) status = ST_BAD_CRC;
   else if (bl ? !bl_image_ok() : dfu_image_validate() != NRF_SUCCESS) status = ST_INVALID_IMAGE;
   tick_resume();
   return status;
@@ -774,7 +835,9 @@ uint32_t ldfu_transport_update_start(void)
 
   s_target_id = NRF_FICR->DEVICEADDR[0];
   if (s_target_id == 0) s_target_id = 0x4C444655u;
-  s_rng = (NRF_FICR->DEVICEID[0] ^ NRF_FICR->DEVICEID[1]) | 1u;
+  ldfu_port_random((uint8_t *) &s_rng, sizeof(s_rng));
+  s_rng |= 1u;
+  new_nonce();
 
   app_timer_create(&s_tick_timer, APP_TIMER_MODE_REPEATED, tick_handler);
   app_timer_start(s_tick_timer, APP_TIMER_TICKS(TICK_MS), NULL);

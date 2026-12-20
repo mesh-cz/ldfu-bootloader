@@ -9,7 +9,12 @@ Bluetooth DFU.
 together:** see the repository **LDFU**. Updater firmware: repository
 `ldfu-updater`. Web page: <https://tools.meshcore.cz/ldfu>.
 
-Status: stable **1.0.1**.
+Status: stable **1.1.0** (LDFU protocol version 2: the token never goes on the
+air, START proves it with HMAC-SHA256, FINISH checks the SHA-256 of the image).
+
+**Bootloader 1.1.0 needs LDFU updater 1.1.0 or newer.** Update the updater
+first, then the bootloaders: updater 1.0.x does not list repeaters with 1.1.0.
+Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## Boards
 
@@ -44,7 +49,7 @@ Every release has these files for each board:
 | File | Use |
 | --- | --- |
 | `update-<board>_ldfu-<version>_nosd.uf2` | bootloader update from the UF2 drive (double reset); the firmware stays |
-| `update-<board>_ldfu-<version>_radio.zip` | bootloader update over the radio with an LDFU updater (LDFU 1.0.1 or newer on the board); the firmware stays |
+| `update-<board>_ldfu-<version>_radio.zip` | bootloader update over the radio with an LDFU updater (LDFU 1.0.1 or newer on the board; for 1.1.0 updater 1.1.0 or newer); the firmware stays |
 | `<board>_ldfu-<version>_s140_<sd>.zip` | bootloader + SoftDevice for `adafruit-nrfutil` or a Bluetooth DFU app (OTAFIX erases the firmware when it installs it) |
 | `<board>_ldfu-<version>_s140_<sd>.hex` | bootloader + SoftDevice for an SWD programmer |
 | `size-report-<version>.md`, `SHA256SUMS.txt` | sizes, checksums |
@@ -61,10 +66,16 @@ Requires the Arm GNU toolchain (releases use 12.3.Rel1) and `adafruit-nrfutil`.
 
 ## Code
 
-- `src/ldfu/ldfu_transport.c`: the repeater side of the LDFU protocol version 1
-  (`docs/PROTOCOL.md` in the repository LDFU): beacons, START with the session
-  token, windowed DATA, FINISH checks, resume, token record, request slots,
-  bootloader update (START mode `0x02`).
+- `src/ldfu/ldfu_transport.c`: the repeater side of the LDFU protocol version 2
+  (`docs/PROTOCOL.md` in the repository LDFU; 1.0.x speaks version 1): beacons
+  with a nonce, START proven with HMAC-SHA256 of the session token and carrying
+  the SHA-256 of the image, windowed DATA, FINISH checks, resume, token record,
+  request slots, bootloader update (START mode `0x02`).
+- `src/ldfu/ldfu_sha256.c`: SHA-256 and HMAC-SHA256 (the LDFU updater uses the
+  same file).
+- `test/sim/`: the radio DFU code and the updater session run against each
+  other on the host, with loss, outages, power cuts and an attacker on the air
+  ([test/sim/README.md](test/sim/README.md)).
 - `src/ldfu/ldfu_radio*.{c,h}`: SX1262 GFSK driver.
 - `src/ldfu/ldfu_params.h`: the hand-over block from the firmware
   (`start ldfu ota`).

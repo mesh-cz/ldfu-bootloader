@@ -144,3 +144,19 @@ bool ldfu_port_dio1(void)
 {
   return nrf_gpio_pin_read(SX1262_DIO1_PIN) != 0;
 }
+
+// RNG peripheral with bias correction (about 120 us a byte). Radio DFU runs
+// without the SoftDevice, so the peripheral is free.
+void ldfu_port_random(uint8_t *out, size_t len)
+{
+  NRF_RNG->CONFIG = RNG_CONFIG_DERCEN_Msk;
+  NRF_RNG->EVENTS_VALRDY = 0;
+  NRF_RNG->TASKS_START = 1;
+  while (len--)
+  {
+    while (!NRF_RNG->EVENTS_VALRDY) { }
+    NRF_RNG->EVENTS_VALRDY = 0;
+    *out++ = (uint8_t) NRF_RNG->VALUE;
+  }
+  NRF_RNG->TASKS_STOP = 1;
+}

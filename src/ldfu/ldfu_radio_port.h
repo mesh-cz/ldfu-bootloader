@@ -19,5 +19,7 @@ void ldfu_port_front_end_rx(bool on);         // optional RXEN pin
 int  ldfu_port_cmd_write(const uint8_t *cmd, size_t len);
 // Writes wbuf, then reads rlen bytes (rbuf[0] is the SX1262 status byte).
 int  ldfu_port_cmd_read(const uint8_t *wbuf, uint16_t wlen, uint8_t *rbuf, uint16_t rlen);
+// len bytes from the hardware random number generator (nonce, session id).
+void ldfu_port_random(uint8_t *out, size_t len);
 
 #endif

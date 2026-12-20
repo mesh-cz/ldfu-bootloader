@@ -154,6 +154,7 @@ C_SRC += $(SDK11_PATH)/drivers_nrf/pstorage/pstorage_raw.c
 C_SRC += src/ldfu/ldfu_radio.c
 C_SRC += src/ldfu/ldfu_radio_port_nrf.c
 C_SRC += src/ldfu/ldfu_transport.c
+C_SRC += src/ldfu/ldfu_sha256.c
 IPATH += src/ldfu
 
 # Latest SDK files: peripheral drivers

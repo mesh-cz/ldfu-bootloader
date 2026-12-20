@@ -8,7 +8,11 @@
 #include <stdint.h>
 #include "boards.h"   // ldfu_board.h may override the defaults below
 
-#define LDFU_PROTOCOL_VERSION       1u
+#define LDFU_PROTOCOL_VERSION       2u      // 1.1.0+; 1.0.x speaks version 1
+
+// Protocol v2: beacon nonce, START proof (truncated HMAC-SHA256 of the token)
+#define LDFU_NONCE_LEN              8u
+#define LDFU_MAC_LEN                16u
 
 // Default channel: 869.525 MHz sits between the Czech MeshCore preset
 // (869.432 MHz / BW 62.5 kHz) and the EU MeshCore default (869.618 MHz /
