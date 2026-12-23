@@ -1,5 +1,7 @@
 # LDFU bootloader
 
+[![Ko-fi: Support the development](https://img.shields.io/badge/Ko--fi-Support%20the%20development-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/wamidev)
+
 Source code of the LDFU bootloader for nRF52840 MeshCore repeaters: it receives
 the firmware **over the radio** (GFSK on the SX1262) from an LDFU updater. USB
 DFU (UF2 drive and serial, double reset) stays for recovery; there is no
@@ -118,6 +120,11 @@ Every release (Releases) has the files of every board, built from the tagged
 source, and `SHA256SUMS.txt`.
 
 Changes in each version: [CHANGELOG.md](CHANGELOG.md).
+
+## Support the development
+
+If LDFU saved you a trip to a repeater and you want to support further development,
+you can chip in on [Ko-fi](https://ko-fi.com/wamidev). Thank you!
 
 ## Credits
 
